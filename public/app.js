@@ -3,7 +3,10 @@
 //  Replace YOUR_API_KEY with your OpenWeatherMap key
 // =============================================
 
-const BASE_URL = "https://weatherhealth-backend.vercel.app/api/weather";
+const API_ROOT = (location.hostname === "localhost" || location.hostname === "127.0.0.1")
+  ? "http://localhost:5000"
+  : "https://weatherhealth-backend.vercel.app";
+const BASE_URL = `${API_ROOT}/api/weather`;
 // =============================================
 //  USER AUTH CHECK
 // =============================================
@@ -72,7 +75,7 @@ async function getWeather() {
   searchHint.textContent = "";
 
  try {
-    const url = `${BASE_URL}?city=${encodeURIComponent(city)}`;
+        const url = `${BASE_URL}?city=${encodeURIComponent(city)}&userId=${currentUser ? currentUser.id : ""}`;
     const response = await fetch(url, { headers: authHeaders() });
 
     if (!response.ok) {
@@ -821,7 +824,7 @@ function toggleMenu() {
 // =============================================
 async function loadSearchHistory() {
   try {
-    const res = await fetch("https://weatherhealth-backend.vercel.app/api/history");
+        const res = await fetch(`${API_ROOT}/api/history?userId=${currentUser ? currentUser.id : ""}`);
     const history = await res.json();
 
     const historySection = document.getElementById("historySection");
@@ -1120,7 +1123,34 @@ function addPersonalizedAqiAdvisory(aqi) {
 // =============================================
 //  GPS AUTO-LOCATION
 // =============================================
-function getLocationWeather() {
+// Waits up to a few seconds for the most accurate GPS reading
+function getBestPosition(maxWaitMs = 12000, goodEnoughMeters = 100) {
+  return new Promise((resolve, reject) => {
+    let best = null;
+    let finished = false;
+
+    const finish = (result, error) => {
+      if (finished) return;
+      finished = true;
+      navigator.geolocation.clearWatch(watchId);
+      clearTimeout(timer);
+      if (result) resolve(result);
+      else reject(error);
+    };
+
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        if (!best || pos.coords.accuracy < best.coords.accuracy) best = pos;
+        if (pos.coords.accuracy <= goodEnoughMeters) finish(best);
+      },
+      (err) => finish(best, err),
+      { enableHighAccuracy: true, maximumAge: 0, timeout: maxWaitMs }
+    );
+    const timer = setTimeout(() => finish(best, new Error("Location timed out")), maxWaitMs);
+  });
+}
+
+async function getLocationWeather() {
   if (!navigator.geolocation) {
     showHint("Geolocation is not supported by your browser.", "error");
     return;
@@ -1130,30 +1160,32 @@ function getLocationWeather() {
   btn.innerHTML = `<span class="loader"></span> Detecting location...`;
   btn.disabled = true;
 
-  navigator.geolocation.getCurrentPosition(
-    async (position) => {
-      const { latitude, longitude } = position.coords;
+  try {
+    const position = await getBestPosition();
+    const { latitude, longitude, accuracy } = position.coords;
 
-      try {
-        const res = await fetch(`https://weatherhealth-backend.vercel.app/api/weather?lat=${latitude}&lon=${longitude}`, { headers: authHeaders() });
-        const data = await res.json();
+    const res = await fetch(`${BASE_URL}?lat=${latitude}&lon=${longitude}&userId=${currentUser ? currentUser.id : ""}`, { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Could not get weather for your location.");
 
-        cityInput.value = data.city;
-        getWeather();
+    cityInput.value = data.city;
+    getWeather();
 
-      } catch (error) {
-        showHint("Could not get weather for your location.", "error");
-      } finally {
-        btn.innerHTML = `<i class="fas fa-location-dot"></i> Use My Location`;
-        btn.disabled = false;
-      }
-    },
-    (error) => {
-      showHint("Location access denied. Please allow location access.", "error");
-      btn.innerHTML = `<i class="fas fa-location-dot"></i> Use My Location`;
-      btn.disabled = false;
+    if (accuracy > 5000) {
+      showHint(`Your location is only accurate to about ${Math.round(accuracy / 1000)} km. Turn on GPS or move near a window for a better result.`, "error");
+    } else {
+      showHint(`Location found (accuracy about ${Math.round(accuracy)} m).`, "success");
     }
-  );
+  } catch (error) {
+    if (error && error.code === 1) {
+      showHint("Location access denied. Please allow location access.", "error");
+    } else {
+      showHint("Could not get your location. Please try again or type the city.", "error");
+    }
+  } finally {
+    btn.innerHTML = `<i class="fas fa-location-dot"></i> Use My Location`;
+    btn.disabled = false;
+  }
 }
 // =============================================
 //  UV INDEX

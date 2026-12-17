@@ -115,7 +115,7 @@ const transporter = nodemailer.createTransport({
 //  ROUTE: Get Weather by City
 // =============================================
 app.get("/api/weather", async (req, res) => {
-  const { city, lat, lon } = req.query;
+      const { city, lat, lon, userId } = req.query;
   if (!city && !(lat && lon)) {
     return res.status(400).json({ error: "City name or coordinates (lat & lon) are required" });
   }
@@ -147,17 +147,22 @@ const weatherData = {
       sunrise,
       sunset,
     };
-    // Link the search to the user if a valid token was sent (optional)
-    let searchUserId;
+       // Link the search to the user (the token is checked if it was sent)
+    let searchUserId = userId || null;
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith("Bearer ")) {
       try {
-        searchUserId = jwt.verify(authHeader.split(" ")[1], process.env.JWT_SECRET).id;
-      } catch (e) { /* anonymous search */ }
+        const decoded = jwt.verify(authHeader.split(" ")[1], process.env.JWT_SECRET);
+        if (decoded.id) searchUserId = decoded.id;
+      } catch (e) { /* keep the userId from the request */ }
     }
-    const newSearch = new Search({ ...weatherData, userId: searchUserId });
-    await newSearch.save();
-    console.log(`📍 Search saved: ${weatherData.city}`);
+    try {
+      const newSearch = new Search(searchUserId ? { ...weatherData, userId: searchUserId } : weatherData);
+      await newSearch.save();
+      console.log(`📍 Search saved: ${weatherData.city}`);
+    } catch (saveErr) {
+      console.log("Could not save search:", saveErr.message);
+    }
     res.json(weatherData);
   } catch (error) {
     if (error.response && error.response.status === 404) return res.status(404).json({ error: "City not found" });
@@ -275,7 +280,8 @@ app.get("/api/forecast", async (req, res) => {
 // =============================================
 app.get("/api/history", async (req, res) => {
   try {
-    const history = await Search.find().sort({ searchedAt: -1 }).limit(10);
+       if (!req.query.userId) return res.json([]);
+    const history = await Search.find({ userId: req.query.userId }).sort({ searchedAt: -1 }).limit(10);
     res.json(history);
   } catch (error) {
     res.status(500).json({ error: "Failed to fetch history" });
@@ -782,6 +788,7 @@ app.delete("/api/admin/users/:id", verifyAdmin, async (req, res) => {
     await Favorite.deleteMany({ userId });
     await HealthProfile.deleteMany({ userId });
     await PushSubscription.deleteMany({ userId });
+        await AndroidDevice.deleteMany({ userId });
     await User.findByIdAndDelete(userId);
 
     res.json({ message: "User deleted successfully" });
@@ -812,6 +819,8 @@ app.post("/api/account/delete", async (req, res) => {
     await Favorite.deleteMany({ userId });
     await HealthProfile.deleteMany({ userId });
     await PushSubscription.deleteMany({ userId });
+    await AndroidDevice.deleteMany({ userId });
+    await Search.deleteMany({ userId });
     await User.findByIdAndDelete(userId);
 
     res.json({ message: "Account deleted successfully" });
